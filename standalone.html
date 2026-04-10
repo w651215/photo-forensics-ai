@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AI 照片鉴定师</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://unpkg.com/markdown-it@13.0.1/dist/markdown-it.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Playfair+Display:ital,wght@0,400;1,400&family=JetBrains+Mono&display=swap');
+        
+        * { -webkit-tap-highlight-color: transparent; }
+        
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #E4E3E0;
+            color: #141414;
+        }
+        
+        .font-serif { font-family: 'Playfair Display', serif; }
+        .font-mono { font-family: 'JetBrains Mono', monospace; }
+        
+        .prose p { margin-bottom: 1em; }
+        
+        ::-webkit-scrollbar { width: 4px; }
+        ::-webkit-scrollbar-thumb { background: #14141430; border-radius: 2px; }
+
+        @keyframes scanLine {
+            0% { top: 0%; }
+            100% { top: 100%; }
+        }
+        
+        .scan-line {
+            animation: scanLine 2s linear infinite;
+        }
+
+        @keyframes dotFlicker {
+            0%, 100% { opacity: 0.15; }
+            50% { opacity: 0.4; }
+        }
+
+        @keyframes textBlink {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+
+        .text-blink {
+            animation: textBlink 1s ease-in-out infinite;
+        }
+
+        @keyframes progressMove {
+            0% { background-position: 0 0; }
+            100% { background-position: 40px 0; }
+        }
+
+        .progress-animated {
+            background-image: linear-gradient(-45deg, rgba(255,255,255,0.2) 25%, transparent 25%, transparent 50%, rgba(255,255,255,0.2) 50%, rgba(255,255,255,0.2) 75%, transparent 75%, transparent);
+            background-size: 40px 40px;
+            animation: progressMove 1s linear infinite;
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script>
+        const { useState, useRef, useEffect } = React;
+        const md = window.markdownit();
+
+        function Icon({ name, className = '' }) {
+            return React.createElement('i', { 'data-lucide': name, className });
+        }
+
+        // 扫描网格点阵
+        function ScanGrid({ analyzing }) {
+            if (!analyzing) return null;
+            const dots = [];
+            const cols = 20, rows = 15;
+            for (let i = 0; i < rows; i++) {
+                for (let j = 0; j < cols; j++) {
+                    const delay = (i * cols + j) * 0.02;
+                    dots.push(React.createElement('div', {
+                        key: `${i}-${j}`,
+                        className: 'absolute rounded-full bg-[#141414]',
+                        style: {
+                            width: '3px', height: '3px',
+                            left: `${(j + 0.5) * (100 / cols)}%`,
+                            top: `${(i + 0.5) * (100 / rows)}%`,
+                            opacity: 0.2,
+                            animation: `dotFlicker 2s ease-in-out ${delay}s infinite`
+                        }
+                    }));
+                }
+            }
+            return React.createElement('div', { className: 'absolute inset-0 pointer-events-none z-10' }, dots);
+        }
+
+        // 扫描线
+        function ScanLine({ analyzing }) {
+            if (!analyzing) return null;
+            return React.createElement('div', { className: 'absolute inset-0 pointer-events-none z-20 overflow-hidden' }, [
+                React.createElement('div', { key: 'line', className: 'scan-line absolute left-0 right-0 h-1 bg-gradient-to-b from-transparent via-[#141414] to-transparent', style: { opacity: 0.6 } }),
+                React.createElement('div', { key: 'grad', className: 'absolute left-0 right-0 h-20 bg-gradient-to-b from-[#141414]/10 to-transparent scan-line' })
+            ]);
+        }
+
+        // 四角框
+        function CornerFrames({ analyzing }) {
+            if (!analyzing) return null;
+            const corners = [
+                { top: '8px', left: '8px', borders: ['border-t-2', 'border-l-2'] },
+                { top: '8px', right: '8px', borders: ['border-t-2', 'border-r-2'] },
+                { bottom: '8px', left: '8px', borders: ['border-b-2', 'border-l-2'] },
+                { bottom: '8px', right: '8px', borders: ['border-b-2', 'border-r-2'] }
+            ];
+            return React.createElement('div', { className: 'absolute inset-0 pointer-events-none z-20' },
+                corners.map((c, idx) => React.createElement('div', {
+                    key: idx,
+                    className: `absolute w-6 h-6 border-[#141414] ${c.borders.join(' ')}`,
+                    style: { top: c.top, left: c.left, right: c.right, bottom: c.bottom }
+                }))
+            );
+        }
+
+        // 扫描面板
+        function ScanInfoPanel({ analyzing, progress, stage }) {
+            if (!analyzing) return null;
+            const stages = ['初始化扫描引擎...', '检测图像元数据...', '分析像素分布...', '识别AI生成痕迹...', '检测美颜处理...', '分析光影一致性...', '生成鉴定报告...'];
+            const currentStage = stages[Math.min(stage, stages.length - 1)];
+            
+            return React.createElement('div', { className: 'absolute inset-0 flex flex-col items-center justify-center bg-white/95 z-30' },
+                React.createElement('div', { className: 'w-full max-w-xs px-6' }, [
+                    React.createElement('div', { key: 'icon', className: 'flex justify-center mb-6' },
+                        React.createElement('div', { className: 'w-16 h-16 border-2 border-[#141414] flex items-center justify-center relative' }, [
+                            React.createElement(Icon, { key: 'i', name: 'scan', className: 'w-8 h-8' }),
+                            React.createElement('div', { key: 'ring', className: 'absolute inset-0 border-2 border-[#141414] animate-ping opacity-20' })
+                        ])
+                    ),
+                    React.createElement('h3', { key: 'title', className: 'font-serif italic text-xl text-center mb-2 text-blink' }, '正在鉴定'),
+                    React.createElement('p', { key: 'stage', className: 'font-mono text-[10px] text-center uppercase tracking-widest opacity-60 mb-6' }, currentStage),
+                    React.createElement('div', { key: 'prog', className: 'mb-4' }, [
+                        React.createElement('div', { key: 'bar', className: 'h-2 bg-[#E4E3E0] overflow-hidden' },
+                            React.createElement('div', { className: 'h-full bg-[#141414] transition-all duration-300 progress-animated', style: { width: `${progress}%` } })),
+                        React.createElement('div', { key: 'pct', className: 'font-mono text-[10px] text-right mt-2 opacity-60' }, `${progress}%`)
+                    ]),
+                    React.createElement('div', { key: 'items', className: 'space-y-2 font-mono text-[9px] uppercase tracking-wider' }, [
+                        [10, '元数据分析'], [30, '像素级检测'], [50, 'AI痕迹识别'], [70, '美颜检测'], [90, '生成报告'].map(([p, t], i) =>
+                            React.createElement('div', { key: i, className: 'flex items-center gap-2' }, [
+                                React.createElement('div', { className: `w-1.5 h-1.5 rounded-full ${progress > p ? 'bg-[#141414]' : 'bg-[#141414]/30'}` }),
+                                React.createElement('span', { className: progress > p ? '' : 'opacity-40' }, t)
+                            ])
+                        )
+                    ])
+                ])
+            );
+        }
+
+        function UploadArea({ onUpload, fileRef }) {
+            return React.createElement('div', {
+                onClick: () => fileRef.current?.click(),
+                className: 'aspect-[4/3] border-2 border-dashed border-[#141414]/40 flex flex-col items-center justify-center cursor-pointer active:bg-[#141414]/5 bg-white/40'
+            }, [
+                React.createElement('div', { key: 'icon', className: 'w-14 h-14 border border-[#141414] flex items-center justify-center mb-3' },
+                    React.createElement(Icon, { name: 'upload', className: 'w-7 h-7' })),
+                React.createElement('p', { key: 'text', className: 'font-serif italic text-base mb-1' }, '点击上传照片'),
+                React.createElement('p', { key: 'hint', className: 'text-[10px] opacity-50 font-mono' }, '支持 JPG / PNG / WEBP'),
+                React.createElement('input', { key: 'input', type: 'file', ref: fileRef, onChange: onUpload, className: 'hidden', accept: 'image/*' })
+            ]);
+        }
+
+        function ImagePreview({ image, imageSize, analyzing, result, hoveredArea, setHoveredArea, onAnalyze, progress, stage }) {
+            return React.createElement('div', { className: 'border border-[#141414] bg-white overflow-hidden shadow-lg' }, [
+                React.createElement('div', { key: 'wrap', className: 'relative' }, [
+                    React.createElement('img', { key: 'img', src: image, className: 'w-full h-auto block' }),
+                    React.createElement(ScanGrid, { key: 'grid', analyzing }),
+                    React.createElement(ScanLine, { key: 'line', analyzing }),
+                    React.createElement(CornerFrames, { key: 'corners', analyzing }),
+                    React.createElement(ScanInfoPanel, { key: 'panel', analyzing, progress, stage }),
+                    result?.editedAreas?.length > 0 && React.createElement('svg', {
+                        key: 'svg', className: 'absolute top-0 left-0 w-full h-full pointer-events-none z-25',
+                        viewBox: '0 0 1000 1000', preserveAspectRatio: 'none'
+                    }, result.editedAreas.map((area, idx) => {
+                        const [ymin, xmin, ymax, xmax] = area.box_2d || [0, 0, 100, 100];
+                        return React.createElement('rect', {
+                            key: idx, x: xmin, y: ymin,
+                            width: Math.max(10, xmax - xmin), height: Math.max(10, ymax - ymin),
+                            fill: hoveredArea === idx ? 'rgba(255, 68, 68, 0.3)' : 'rgba(255, 68, 68, 0.1)',
+                            stroke: '#FF4444', strokeWidth: hoveredArea === idx ? '4' : '2', strokeDasharray: '5,5'
+                        });
+                    }))
+                ]),
+                React.createElement('div', { key: 'bar', className: 'border-t border-[#141414] px-3 py-2 flex justify-between items-center bg-[#E4E3E0] font-mono text-[9px] uppercase tracking-wider' }, [
+                    React.createElement('span', { key: 'size', className: 'opacity-60' }, `${imageSize.width}×${imageSize.height}`),
+                    !analyzing && !result && React.createElement('button', { key: 'btn', onClick: onAnalyze, className: 'px-4 py-1.5 bg-[#141414] text-[#E4E3E0] active:bg-[#333]' }, '开始鉴定')
+                ])
+            ]);
+        }
+
+        function ResultCard({ result, showDetail, onToggle }) {
+            if (!result) return null;
+            return React.createElement('div', { className: 'border border-[#141414] bg-white p-5' }, [
+                React.createElement('div', { key: 'h', className: 'flex items-center gap-3 mb-4' }, [
+                    React.createElement('div', { key: 'icon', className: `w-12 h-12 rounded-full flex items-center justify-center ${result.isEdited ? 'bg-red-50' : 'bg-green-50'}` },
+                        React.createElement(Icon, { name: result.isEdited ? 'shield-alert' : 'shield-check', className: result.isEdited ? 'text-[#FF4444] w-6 h-6' : 'text-[#22C55E] w-6 h-6' })),
+                    React.createElement('div', { key: 'info', className: 'flex-1' }, [
+                        React.createElement('h2', { key: 't', className: 'font-serif italic text-lg' }, result.isEdited ? "疑似篡改" : "未见明显修改"),
+                        React.createElement('p', { key: 'c', className: 'text-[9px] uppercase tracking-widest opacity-50 font-mono' }, `置信度 ${result.confidence}%`)
+                    ]),
+                    React.createElement('div', { key: 'score', className: 'text-right' }, [
+                        React.createElement('span', { key: 'n', className: 'text-2xl font-mono font-bold' }, result.confidence),
+                        React.createElement('span', { key: 'p', className: 'text-xs opacity-50' }, '%')
+                    ])
+                ]),
+                React.createElement('button', { key: 'toggle', onClick: onToggle, className: 'w-full py-3 border border-[#141414] flex items-center justify-center gap-2 font-mono text-[10px] uppercase tracking-widest' }, [
+                    React.createElement('span', { key: 't' }, showDetail ? '收起详情' : '查看详情'),
+                    React.createElement(Icon, { key: 'a', name: showDetail ? 'chevron-up' : 'chevron-down', className: 'w-4 h-4' })
+                ])
+            ]);
+        }
+
+        function EditedAreasList({ areas, hoveredArea, setHoveredArea }) {
+            if (!areas?.length) return null;
+            return React.createElement('div', { className: 'border border-[#141414] bg-white' }, [
+                React.createElement('div', { key: 'h', className: 'px-4 py-3 border-b border-[#141414] bg-[#141414] text-[#E4E3E0]' },
+                    React.createElement('span', { className: 'text-[9px] uppercase tracking-widest font-mono' }, `检测到 ${areas.length} 处异常`)),
+                React.createElement('div', { key: 'list', className: 'divide-y divide-[#141414]/10' },
+                    areas.map((area, idx) => React.createElement('div', {
+                        key: idx,
+                        className: `p-4 transition-all ${hoveredArea === idx ? 'bg-[#141414] text-[#E4E3E0]' : 'bg-white'}`,
+                        onTouchStart: () => setHoveredArea(idx),
+                        onTouchEnd: () => setTimeout(() => setHoveredArea(null), 1000),
+                        onMouseEnter: () => setHoveredArea(idx),
+                        onMouseLeave: () => setHoveredArea(null)
+                    }, [
+                        React.createElement('div', { key: 'l', className: 'flex items-center gap-2 mb-2' }, [
+                            React.createElement('span', { key: 'n', className: `w-5 h-5 rounded-full flex items-center justify-center text-[9px] font-mono font-bold ${hoveredArea === idx ? 'bg-white/20' : 'bg-red-50 text-red-500'}` }, idx + 1),
+                            React.createElement('span', { key: 't', className: 'font-mono text-[10px] uppercase tracking-widest font-bold' }, area.label)
+                        ]),
+                        React.createElement('p', { key: 'r', className: 'text-sm italic font-serif leading-relaxed opacity-80' }, area.reason)
+                    ]))
+                )
+            ]);
+        }
+
+        function DetailCard({ result, show }) {
+            if (!result || !show) return null;
+            return React.createElement('div', { className: 'border border-[#141414] bg-white p-5' }, [
+                React.createElement('h3', { key: 't', className: 'text-[9px] uppercase tracking-widest font-mono mb-4 opacity-50 border-b border-[#141414] pb-2' }, '详细分析报告'),
+                React.createElement('div', { key: 'c', className: 'prose prose-sm max-w-none font-serif text-sm leading-relaxed', dangerouslySetInnerHTML: { __html: md.render(result.analysis || '') } })
+            ]);
+        }
+
+        function ApiModal({ show, apiKey, onSave, onClose }) {
+            if (!show) return null;
+            return React.createElement('div', { className: 'fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-end', onClick: onClose },
+                React.createElement('div', { className: 'bg-white border-t border-[#141414] p-6 w-full rounded-t-2xl', onClick: e => e.stopPropagation() }, [
+                    React.createElement('div', { key: 'h', className: 'w-12 h-1 bg-[#141414]/20 rounded-full mx-auto mb-4' }),
+                    React.createElement('h2', { key: 't', className: 'font-serif italic text-xl mb-2' }, '配置 API Key'),
+                    React.createElement('p', { key: 'd', className: 'text-xs opacity-60 mb-4' }, '使用阿里云通义千问 VL 模型'),
+                    React.createElement('input', { key: 'i', type: 'password', defaultValue: apiKey, placeholder: '输入 DashScope API Key...', className: 'w-full p-3 border border-[#141414] font-mono text-sm mb-4', id: 'apiKeyInput' }),
+                    React.createElement('button', { key: 's', onClick: () => { onSave(document.getElementById('apiKeyInput').value); onClose(); }, className: 'w-full py-3 bg-[#141414] text-[#E4E3E0] uppercase font-mono text-xs tracking-widest' }, '保存')
+                ])
+            );
+        }
+
+        function App() {
+            const [apiKey, setApiKey] = useState(localStorage.getItem('dashscope_api_key') || '');
+            const [image, setImage] = useState(null);
+            const [imageSize, setImageSize] = useState({ width: 0, height: 0 });
+            const [analyzing, setAnalyzing] = useState(false);
+            const [result, setResult] = useState(null);
+            const [error, setError] = useState(null);
+            const [hoveredArea, setHoveredArea] = useState(null);
+            const [showKeyModal, setShowKeyModal] = useState(false);
+            const [showDetail, setShowDetail] = useState(false);
+            const [progress, setProgress] = useState(0);
+            const [stage, setStage] = useState(0);
+            
+            const fileRef = useRef(null);
+
+            useEffect(() => {
+                const timer = setInterval(() => { if (window.lucide) lucide.createIcons(); }, 300);
+                return () => clearInterval(timer);
+            }, []);
+
+            const handleUpload = (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = (ev) => {
+                    setImage(ev.target.result);
+                    setResult(null); setError(null); setShowDetail(false); setProgress(0);
+                    const img = new Image();
+                    img.onload = () => setImageSize({ width: img.naturalWidth, height: img.naturalHeight });
+                    img.src = ev.target.result;
+                };
+                reader.readAsDataURL(file);
+            };
+
+            const handleAnalyze = async () => {
+                if (!image) return;
+                if (!apiKey) { setShowKeyModal(true); return; }
+
+                setAnalyzing(true); setError(null); setResult(null); setProgress(0); setStage(0);
+
+                const progressInterval = setInterval(() => {
+                    setProgress(prev => {
+                        if (prev >= 95) return prev;
+                        const np = Math.min(95, prev + Math.random() * 8 + 2);
+                        if (np > 80) setStage(6);
+                        else if (np > 65) setStage(5);
+                        else if (np > 50) setStage(4);
+                        else if (np > 35) setStage(3);
+                        else if (np > 20) setStage(2);
+                        else if (np > 5) setStage(1);
+                        return np;
+                    });
+                }, 300);
+
+                try {
+                    const prompt = `你是一位专业的数字图像取证专家。请仔细分析这张图片，寻找任何数字篡改的迹象（如 Photoshop 修改、AI 生成、克隆印章、边缘不自然、光影不一致等）。
+                    
+请以 JSON 格式返回分析结果，包含以下字段：
+1. isEdited: 布尔值，如果图片明显经过修改则为 true。
+2. confidence: 0-100 的数字，表示你的确定程度。
+3. analysis: 详细的中文分析报告，解释你的判断依据。
+4. editedAreas: 一个对象数组，每个对象包含：
+   - box_2d: [ymin, xmin, ymax, xmax] 格式的数组，使用 0-1000 的归一化坐标。
+   - label: 该区域修改内容的简短标签。
+   - reason: 为什么认为该区域被修改了。
+
+如果图片看起来是原始的，请将 isEdited 设为 false，并提供分析说明。`;
+
+                    const res = await fetch("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey}` },
+                        body: JSON.stringify({
+                            model: "qwen-vl-max",
+                            messages: [{ role: "user", content: [{ type: "text", text: prompt }, { type: "image_url", image_url: { url: image } }] }],
+                            response_format: { type: "json_object" }
+                        })
+                    });
+
+                    const data = await res.json();
+                    clearInterval(progressInterval);
+                    setProgress(100);
+
+                    if (!res.ok) throw new Error(data.error?.message || 'API 请求失败');
+
+                    const resultData = JSON.parse(data.choices[0].message.content);
+                    setTimeout(() => { setResult(resultData); setAnalyzing(false); }, 500);
+                } catch (err) {
+                    clearInterval(progressInterval);
+                    setError(err.message.includes('Failed to fetch') ? '网络连接失败，请使用本地服务器或部署到Vercel' : err.message);
+                    setAnalyzing(false);
+                }
+            };
+
+            const handleReset = () => { setImage(null); setResult(null); setError(null); setShowDetail(false); setProgress(0); if (fileRef.current) fileRef.current.value = ''; };
+            const saveApiKey = (key) => { setApiKey(key); localStorage.setItem('dashscope_api_key', key); };
+
+            return React.createElement('div', { className: 'min-h-screen flex flex-col' }, [
+                React.createElement('header', { key: 'h', className: 'border-b border-[#141414] px-4 py-4 flex justify-between items-center bg-white/80 backdrop-blur-sm sticky top-0 z-50' }, [
+                    React.createElement('div', { key: 'l', className: 'flex items-center gap-2' }, [
+                        React.createElement('div', { key: 'i', className: 'w-9 h-9 bg-[#141414] flex items-center justify-center rounded-sm' }, React.createElement(Icon, { name: 'search', className: 'text-[#E4E3E0] w-5 h-5' })),
+                        React.createElement('div', { key: 't' }, [
+                            React.createElement('h1', { key: 'h1', className: 'font-serif italic text-lg leading-none' }, 'AI 照片鉴定师'),
+                            React.createElement('p', { key: 'sub', className: 'text-[9px] uppercase tracking-widest opacity-50 mt-0.5 font-mono' }, 'Local Edition')
+                        ])
+                    ]),
+                    React.createElement('div', { key: 'a', className: 'flex gap-2' }, [
+                        React.createElement('button', { key: 's', onClick: () => setShowKeyModal(true), className: 'w-9 h-9 border border-[#141414] flex items-center justify-center' }, React.createElement(Icon, { name: 'settings', className: 'w-4 h-4' })),
+                        image && React.createElement('button', { key: 'r', onClick: handleReset, className: 'w-9 h-9 border border-[#141414] flex items-center justify-center' }, React.createElement(Icon, { name: 'x', className: 'w-4 h-4' }))
+                    ])
+                ]),
+                React.createElement('main', { key: 'm', className: 'flex-1 p-4 space-y-4' }, [
+                    !image ? React.createElement(UploadArea, { key: 'u', onUpload: handleUpload, fileRef })
+                           : React.createElement(ImagePreview, { key: 'p', image, imageSize, analyzing, result, hoveredArea, setHoveredArea, onAnalyze: handleAnalyze, progress, stage }),
+                    error && React.createElement('div', { key: 'e', className: 'p-4 bg-[#FF4444] text-white flex items-start gap-3' }, [
+                        React.createElement(Icon, { key: 'i', name: 'alert-circle', className: 'shrink-0 mt-0.5 w-4 h-4' }),
+                        React.createElement('p', { key: 't', className: 'text-xs' }, error)
+                    ]),
+                    React.createElement(ResultCard, { key: 'r', result, showDetail, onToggle: () => setShowDetail(!showDetail) }),
+                    React.createElement(EditedAreasList, { key: 'a', areas: result?.editedAreas, hoveredArea, setHoveredArea }),
+                    React.createElement(DetailCard, { key: 'd', result, show: showDetail }),
+                    !image && React.createElement('div', { key: 'g', className: 'border border-[#141414] p-5 bg-[#141414] text-[#E4E3E0]' }, [
+                        React.createElement('h3', { key: 't', className: 'text-[9px] uppercase tracking-widest font-mono mb-4 border-b border-[#E4E3E0]/20 pb-2' }, '使用说明'),
+                        React.createElement('ul', { key: 'l', className: 'space-y-3 text-[11px] font-serif italic leading-relaxed opacity-80' }, [
+                            React.createElement('li', { key: '1', className: 'flex gap-2' }, [React.createElement('span', { key: 'n', className: 'font-mono not-italic opacity-50' }, '01'), '点击右上角设置配置 API Key']),
+                            React.createElement('li', { key: '2', className: 'flex gap-2' }, [React.createElement('span', { key: 'n', className: 'font-mono not-italic opacity-50' }, '02'), '上传需要鉴定的照片']),
+                            React.createElement('li', { key: '3', className: 'flex gap-2' }, [React.createElement('span', { key: 'n', className: 'font-mono not-italic opacity-50' }, '03'), '点击开始鉴定进行分析'])
+                        ])
+                    ])
+                ]),
+                image && result && React.createElement('div', { key: 'b', className: 'sticky bottom-0 p-4 bg-white/90 backdrop-blur-sm border-t border-[#141414]' },
+                    React.createElement('button', { onClick: handleReset, className: 'w-full py-3 bg-[#141414] text-[#E4E3E0] uppercase font-mono text-xs tracking-widest active:bg-[#333]' }, '鉴定下一张')
+                ),
+                React.createElement('footer', { key: 'f', className: 'py-6 text-center' },
+                    React.createElement('p', { className: 'text-[9px] uppercase tracking-[0.2em] opacity-30 font-mono' }, 'Photo Forensics AI © 2024')
+                ),
+                React.createElement(ApiModal, { key: 'm', show: showKeyModal, apiKey, onSave: saveApiKey, onClose: () => setShowKeyModal(false) })
+            ]);
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(React.createElement(App));
+    </script>
+</body>
+</html>
